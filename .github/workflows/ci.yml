@@ -1,0 +1,86 @@
+name: Graphviz CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graphviz-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  roma:
+    if: github.ref == 'refs/heads/main'
+    runs-on: boston-linux-x64-rules-graphviz
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Mint Roma release-read token
+        id: roma_read
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.FASTVERK_APP_ID }}
+          private-key: ${{ secrets.FASTVERK_APP_PRIVATE_KEY }}
+          owner: tomato-bazel
+          repositories: roma
+          permission-contents: read
+      - name: Prepare isolated Roma environment
+        id: environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/graphviz-roma.XXXXXX")
+          mkdir "$scratch/home" "$scratch/bin"
+          ln -s "$(command -v gh)" "$scratch/bin/gh"
+          isolated_path="$scratch/bin:/usr/bin:/bin"
+          if PATH="$isolated_path" command -v bazel || PATH="$isolated_path" command -v bazelisk; then
+            echo "::error::Bazel must be absent from the Roma PATH."
+            exit 1
+          fi
+          printf 'home=%s\npath=%s\n' "$scratch/home" "$isolated_path" >> "$GITHUB_OUTPUT"
+      - uses: tomato-bazel/setup-tbzl/roma@d4198ff8b1317fa5d1f86e5b2bbe9d2d51d139ab # roma-v0.1.0
+        env:
+          HOME: ${{ steps.environment.outputs.home }}
+          PATH: ${{ steps.environment.outputs.path }}
+        with:
+          version: v0.1.0-alpha.4
+          source: 2762ac4ccdffc9b9662a9b34afc92912874e0025
+          sha256: 34f5303bb65e19a06579f9d29842d399a93a7c680e5688c71bf6c1ccec5dfbc1
+          release-token: ${{ steps.roma_read.outputs.token }}
+          resolve-native-modules: 'true'
+          registries: |
+            https://registry.tbzl.dev
+            https://bcr.bazel.build
+          build-args: //examples/...
+          test-args: //examples/...
+      - name: Verify all seven example artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for artifact in all__sample_dot.svg sample_json.json sample_neato.svg \
+            sample_pdf.pdf sample_pdf__svg.svg sample_svg.svg sample_svg_pdf.pdf; do
+            test -s "roma-out/bin/examples/$artifact"
+            sha256sum "roma-out/bin/examples/$artifact"
+          done
+
+  bazel:
+    name: Independent Bazel check
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: bazel-contrib/setup-bazel@0.10.0
+      - name: Build Graphviz examples
+        run: |
+          bazel build --registry=https://registry.tbzl.dev --registry=https://bcr.bazel.build \
+            //examples:sample_svg //examples:sample_neato //examples:sample_json \
+            //examples:all //examples:sample_pdf //examples:sample_svg_pdf
