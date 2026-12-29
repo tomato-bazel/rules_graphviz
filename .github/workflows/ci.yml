@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  rules:
+    uses: tomato-bazel/setup-tbzl/.github/workflows/rules-ci.yml@v1
+
   roma:
     if: github.ref == 'refs/heads/main'
     runs-on: boston-linux-x64-roma-ci
@@ -70,17 +72,13 @@ jobs:
             sha256sum "roma-out/bin/examples/$artifact"
           done
 
-  bazel:
-    name: Independent Bazel check
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+  gate:
+    name: rules gate
+    if: always()
+    needs: [rules, roma]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: tomato-bazel/setup-tbzl/gate@v1
         with:
-          persist-credentials: false
-      - uses: bazel-contrib/setup-bazel@0.10.0
-      - name: Build Graphviz examples
-        run: |
-          bazel build --registry=https://registry.tbzl.dev --registry=https://bcr.bazel.build \
-            //examples:sample_svg //examples:sample_neato //examples:sample_json \
-            //examples:all //examples:sample_pdf //examples:sample_svg_pdf
+          needs: ${{ toJSON(needs) }}
+          may-skip: roma
